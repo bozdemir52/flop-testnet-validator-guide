@@ -1,0 +1,34 @@
+# Sensitive / secret validator files — NEVER commit to GitHub
+account.json
+.env
+*.env
+!.env.example
+!rpc-pool.env.example
+.validator-join.json
+.join-request.json
+.join-status.json
+node_key.dat
+keystore/
+*.key
+*.pem
+*.crt
+
+# Backups, logs, and snapshot data
+*.tgz
+*.tar.gz
+*.tar.zst
+*.zst
+*.log
+seed/
+pruned-seed/
+unpack/
+full.from-genesis/
+full.archive-backup/
+current-image.env*
+last-upstream-entrypoint.sha256
+
+# Local OS / editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
