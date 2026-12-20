@@ -2,7 +2,7 @@
 
 A sequential, copy-paste-ready guide for deploying, fast-syncing, and operating a **`0.5.0-testnet.6`** (`pruned-1000`, `node-testnet:v0.1.790`) validator on the FLOP Network Testnet (`flop_testnet`).
 
-> **Sources & Authority:** Combines the [HazenNetworkSolutions](https://hazennetworksolutions.com) base guide (December 4, 2026) with December 2026 field and release updates (`0.5.0-testnet.6`, `v0.1.790`, `#4038`, `#2399`, `v0.1.713+` faucet requirement). Official docs (`JOIN.md`, `OPERATOR-INTAKE.md`, `docs.flop.network`) are always authoritative.
+> **Sources & Authority:** Combines the [HazenNetworkSolutions](https://hazennetworksolutions.com) base guide (December 4, 2026) with December 2026 field and release updates (`0.5.0-testnet.6`, `v0.1.790`, `#4038`, `#2399`, `v0.1.713+` faucet requirement, inference fee claiming, and on-chain identity). Official docs (`JOIN.md`, `OPERATOR-INTAKE.md`, `docs.flop.network`) are always authoritative.
 >
 > **Looking for log explanations, `#2399`, legacy archive-to-pruned migration, or the optional Devnet rehearsal?**
 > To keep the main setup clean, all of those live in a separate file: **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)**
@@ -16,6 +16,7 @@ A sequential, copy-paste-ready guide for deploying, fast-syncing, and operating 
 - **Faucet Compliant (`v0.1.713+`):** Ships with `v0.1.790` (`1.1.0-f3dd51e8469`), meeting the sponsored funding requirement.
 - **Safe Upgrades:** Single-file helper script ([flop-validator.sh](flop-validator.sh)) with `@sha256` digest and OCI revision checks.
 - **Log & Port Protection:** Docker `json-file` rotation (`100m × 3`) plus external Linux and Windows PowerShell port checks.
+- **Rewards & Identity:** Documented `validators.claim_inference_fees` and `identity.set_identity` workflow with dry-run verification.
 
 ---
 
@@ -35,7 +36,7 @@ A sequential, copy-paste-ready guide for deploying, fast-syncing, and operating 
 12. [Log Rotation and Resource Monitoring](#12-log-rotation-and-resource-monitoring)
 13. [Management and Safe Upgrades (`flop-validator.sh`)](#13-management-and-safe-upgrades-flop-validatorsh)
 14. [Backups](#14-backups)
-15. [Rewards, Stake, and Critical Rules](#15-rewards-stake-and-critical-rules)
+15. [Rewards, Stake, Claiming Inference Fees, and On-Chain Identity](#15-rewards-stake-claiming-inference-fees-and-on-chain-identity)
 16. [Reference Paths and Official Links](#16-reference-paths-and-official-links)
 
 ---
@@ -487,12 +488,64 @@ Move the archive off-server encrypted and delete the local copy. Never run two s
 
 ---
 
-## 15. Rewards, Stake, and Critical Rules
+## 15. Rewards, Stake, Claiming Inference Fees, and On-Chain Identity
 
-- **Stake:** `1,200,000 FLOP` self-stake per seat (no delegation).
-- **Rewards:** Active set shares `10%` of block rewards equally plus `15%` of inference fees. Test FLOP has no monetary value.
+### Rewards and Stake
 
-**Do NOT:**
+- **No delegation:** Per the Validator FAQ, there is no delegated staking to validators or miners; the `1,200,000 FLOP` bond per seat is strictly self-stake.
+- **Validator share:** The active set splits `10%` of block rewards equally across seats, plus `15%` of inference fees. Holding a higher stake does **not** increase your share. The ratified rule locks half of the block reward share; as of this writing, the runtime pays it out fully liquid.
+- **Where rewards land:** Block rewards are credited directly to the validator account in batches (a new validator may show `0` in `24h Rewards` on the explorer before the first payout). **Inference fee shares do not arrive automatically** — they must be claimed.
+- **Do not touch the account unnecessarily:** Adding funds to or moving rewards out of a sponsored validator account is not documented as safe. Ask FLOP before submitting any transaction from this account other than claiming inference fees or setting an on-chain identity below.
+- **Testnet value:** Test FLOP has no monetary value. Airdrop rules live at [flop.finance/airdrop](https://flop.finance/airdrop).
+
+### Claiming Inference Fees and Setting On-Chain Identity
+
+Both actions are transactions signed by the validator account itself. They do **not** touch the node, `.env`, or Docker volumes, and require no restart.
+
+- **Inference fees (`validators.claim_inference_fees`):** The validator share of inference fees accumulates in a pool per active seat until the account submits `validators.claim_inference_fees(validator, None)`. Unclaimed fees do not expire, and claiming does not reduce future accumulation. `@flop-labs/cli` does not include this command (checked `0.10.8` – `0.12.3`), so the helper script below uses `@polkadot/api` bundled inside the official CLI image. Over 400 validator claim transactions were observed on Testnet through December 18, 2026.
+- **On-chain identity (`identity.set_identity`):** Sets a display name on your account. Locks a refundable deposit of `2.017 FLOP` + `0.001 FLOP` per byte (returned via `identity.clear_identity`). As of December 19, 2026, the Hotspot explorer does not display this name.
+- **Observed fees (December 19, 2026):** Claim ≈ `0.56 FLOP`, set identity ≈ `0.26 FLOP`.
+
+> **Security note:** `flop-validator-tx.mjs` is a third-party helper script (by HazenNetworkSolutions), not an official FLOP Labs artifact, and it reads `account.json` (which contains your seed) read-only inside the container. Even after verifying its SHA-256, review the script source before running it with a live `account.json`. It checks the genesis hash and confirms that the seed-derived address matches `ss58Address` before signing; the seed stays in memory and is never written or transmitted.
+
+```bash
+cd "$HOME/flop/validator-public-testnet"
+curl -fsSLO https://raw.githubusercontent.com/hazennetworksolutions/flop-testnet/main/flop-validator-tx.mjs
+echo "59fba01980851529d7c3b4da8f0c0f6b0e6026920ab0a086c1a47f0c348234d1  flop-validator-tx.mjs" | sha256sum -c
+
+IMG=ghcr.io/flop-labs/flop-core/cli@sha256:0fc95ddf448743c3c83230b80ecc1fc110984e1d32e3f57ed73a17d6e2bdc8e5
+docker pull "$IMG"
+```
+
+**Claim inference fees** — always run `MODE=dry` first (signs locally, sends nothing; prints address, pending amount, and fee):
+
+```bash
+docker run --rm -i -e ACTION=claim -e MODE=dry \
+  -v "$PWD/account.json:/work/account.json:ro" \
+  --entrypoint node "$IMG" --input-type=module - < flop-validator-tx.mjs
+```
+
+If the address and amount look correct, send once with `MODE=send` (waits for finalization and prints the tx hash and events; if it errors, check the explorer before retrying):
+
+```bash
+docker run --rm -i -e ACTION=claim -e MODE=send \
+  -v "$PWD/account.json:/work/account.json:ro" \
+  --entrypoint node "$IMG" --input-type=module - < flop-validator-tx.mjs
+```
+
+**Set on-chain identity** — same workflow with `ACTION=identity` and your display name (run `MODE=dry` first, then `MODE=send`):
+
+```bash
+docker run --rm -i -e ACTION=identity -e NAME=YourDisplayName -e MODE=dry \
+  -v "$PWD/account.json:/work/account.json:ro" \
+  --entrypoint node "$IMG" --input-type=module - < flop-validator-tx.mjs
+```
+
+- **Read-only check (no `account.json` mounted):** add `-e MODE=read -e VAL=<YOUR_SS58>` and omit the `-v` line.
+- **Verification:** After a claim, your free balance increases by the claimed amount minus the fee. After setting an identity, `identity.identityOf(<address>)` in polkadot.js Apps (*Developer → Chain state*) displays your name.
+
+### Critical Rules (Do NOT)
+
 - Do not self-fund or self-register the account (closes the sponsored path).
 - Do not share or commit `account.json`, `.env`, `keystore/`, `node_key.dat`, `.validator-join.json`, or `.join-request.json`.
 - Do not open a legacy `.4`/`.5` archive DB under `0.5.0-testnet.6`.
@@ -511,6 +564,10 @@ Move the archive off-server encrypted and delete the local copy. Never run two s
 | `~/flop-pruned/current-image.env` | Active `@sha256` image record used by `flop-validator.sh` |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Log glossary, `#2399`, canonical check, legacy archive migration, Devnet rehearsal |
 
-**Official Links:** [flop.finance/testnet](https://flop.finance/testnet) · [docs.flop.network/operators](https://docs.flop.network/operators) · [docs.flop.network/testnet-validator-prep](https://docs.flop.network/testnet-validator-prep) · [testnet.flopscan.io](https://testnet.flopscan.io) · [github.com/flop-labs/network](https://github.com/flop-labs/network/releases) · [ask.flop.finance](https://ask.flop.finance) · X: `@flop_labs`
+**Official Links:**
+- **Testnet & Airdrop:** [flop.finance/testnet](https://flop.finance/testnet) · [flop.finance/airdrop](https://flop.finance/airdrop)
+- **Docs:** [docs.flop.network/operators](https://docs.flop.network/operators) · [docs.flop.network/testnet-validator-prep](https://docs.flop.network/testnet-validator-prep) · [docs.flop.network/docs/network-testnet](https://docs.flop.network/docs/network-testnet) · [docs.flop.network/docs/validator-faq](https://docs.flop.network/docs/validator-faq)
+- **Explorer & Support:** [testnet.flopscan.io](https://testnet.flopscan.io) · [ask.flop.finance](https://ask.flop.finance) · X: `@flop_labs`
+- **Releases:** [github.com/flop-labs/network/releases](https://github.com/flop-labs/network/releases) *(use **Watch → Custom → Releases** or `releases.atom` to get notified of updates)*
 
 > **Disclaimer:** MIT License ([LICENSE](LICENSE)). Operating a FLOP node is technical infrastructure work, not financial advice. Test FLOP has no monetary value.
